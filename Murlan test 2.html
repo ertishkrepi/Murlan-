@@ -1,0 +1,272 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Murlan Pass & Play</title>
+<style>
+  :root { font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+  body { margin: 0; background: #0f172a; color: #f8fafc; }
+  .wrap { max-width: 900px; margin: 0 auto; padding: 18px; }
+  .card { background: #1e293b; border: 1px solid #334155; border-radius: 18px; padding: 16px; margin: 12px 0; box-shadow: 0 8px 24px rgba(0,0,0,.2); }
+  button, input, select { font: inherit; border-radius: 12px; border: 0; padding: 12px 14px; margin: 5px; }
+  button { background: #38bdf8; color: #082f49; font-weight: 800; cursor: pointer; }
+  button.secondary { background: #64748b; color: white; }
+  button.danger { background: #fb7185; color: #4c0519; }
+  button:disabled { opacity: .45; }
+  .hand { display: flex; flex-wrap: wrap; gap: 8px; }
+  .playing-card { width: 58px; height: 82px; background: white; color: #111827; border-radius: 10px; display: grid; place-items: center; font-weight: 900; border: 3px solid transparent; user-select: none; }
+  .playing-card.red { color: #dc2626; }
+  .playing-card.selected { border-color: #38bdf8; transform: translateY(-5px); }
+  .muted { color: #cbd5e1; }
+  .big { font-size: 1.35rem; font-weight: 900; }
+  .hidden { display: none; }
+  .row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  #playerButtons button { min-width: 48px; }
+  .pile { min-height: 42px; padding: 10px; background: #0f172a; border-radius: 12px; }
+  table { width: 100%; border-collapse: collapse; }
+  td, th { border-bottom: 1px solid #334155; padding: 8px; text-align: left; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Murlan Pass & Play</h1>
+  <div id="setup" class="card">
+    <div class="big">Start game</div>
+    <p class="muted">Custom Murlan test build. Local pass-and-play, no server.</p>
+    <p>Choose players:</p>
+    <div class="row" id="playerButtons">
+      <button onclick="setPlayers(2)">2</button>
+      <button onclick="setPlayers(3)">3</button>
+      <button onclick="setPlayers(4)">4</button>
+      <button onclick="setPlayers(5)">5</button>
+      <button onclick="setPlayers(6)">6</button>
+      <button onclick="setPlayers(7)">7</button>
+      <button onclick="setPlayers(8)">8</button>
+    </div>
+    <p id="chosenPlayers" class="big">Players: 4</p>
+    <button onclick="startGame()">Start game</button>
+  </div>
+
+  <div id="game" class="hidden">
+    <div class="card">
+      <div class="row">
+        <button onclick="newHand()">New hand</button>
+        <button class="secondary" onclick="toggleScores()">Scores</button>
+      </div>
+      <div id="scores" class="hidden"></div>
+    </div>
+
+    <div id="privacy" class="card">
+      <div class="big" id="privacyText"></div>
+      <p class="muted">Pass the phone, then tap reveal.</p>
+      <button onclick="revealTurn()">Reveal hand</button>
+    </div>
+
+    <div id="turn" class="card hidden">
+      <div class="big" id="turnTitle"></div>
+      <p id="status" class="muted"></p>
+      <div class="pile" id="pile"></div>
+      <h3>Your hand</h3>
+      <div class="hand" id="hand"></div>
+      <div class="row">
+        <button onclick="playSelected()">Play selected</button>
+        <button class="secondary" onclick="passTurn()">Pass</button>
+        <button class="secondary" onclick="sortHand()">Sort hand</button>
+        <button class="danger" onclick="hideTurn()">Hide / pass phone</button>
+      </div>
+      <p id="msg"></p>
+    </div>
+
+    <div id="exchange" class="card hidden"></div>
+  </div>
+</div>
+
+<script>
+const suits = ["♠","♥","♣","♦"];
+const ranks = ["3","4","5","6","7","8","9","10","J","Q","K","A","2"];
+const rankValue = Object.fromEntries(ranks.map((r,i)=>[r,i+1]));
+rankValue["SJ"] = 14; rankValue["BJ"] = 15;
+const straightCircle = ["A","2","SJ","BJ","3","4","5","6","7","8","9","10","J","Q","K"];
+let state = {};
+let chosenPlayerCount = 4;
+
+function setPlayers(n) {
+  chosenPlayerCount = n;
+  document.getElementById("chosenPlayers").textContent = "Players: " + n;
+}
+
+function makeDeck() {
+  let deck = [];
+  for (const s of suits) for (const r of ranks) deck.push({rank:r, suit:s, id:r+s});
+  deck.push({rank:"SJ", suit:"☆", id:"Small Joker"});
+  deck.push({rank:"BJ", suit:"★", id:"Big Joker"});
+  return deck;
+}
+function shuffle(a) {
+  for (let i=a.length-1;i>0;i--) {
+    const j = Math.floor(Math.random()*(i+1));
+    [a[i],a[j]]=[a[j],a[i]];
+  }
+  return a;
+}
+function startGame() {
+  const n = chosenPlayerCount;
+  state = {
+    n,
+    players: Array.from({length:n},(_,i)=>({name:"Player "+(i+1), hand:[], score:0, finished:false})),
+    current: 0, pile:null, passes:0, finishOrder:[],
+    handNumber: 0, twoPlayerHalf: 0, phase:"play"
+  };
+  document.getElementById("setup").classList.add("hidden");
+  document.getElementById("game").classList.remove("hidden");
+  newHand();
+}
+function newHand() {
+  state.handNumber++;
+  state.pile = null; state.passes = 0; state.finishOrder = [];
+  state.players.forEach(p=>{p.hand=[]; p.finished=false;});
+  let deck = shuffle(makeDeck());
+  if (state.n === 2) {
+    const half = deck.slice(state.twoPlayerHalf ? 27 : 0, state.twoPlayerHalf ? 54 : 27);
+    state.twoPlayerHalf = 1 - state.twoPlayerHalf;
+    deck = shuffle(half);
+  }
+  let idx=0;
+  while(deck.length) state.players[idx++ % state.n].hand.push(deck.pop());
+  state.players.forEach(p=>sortCards(p.hand));
+  const starter = findThreeSpades();
+  state.current = starter >= 0 ? starter : 0;
+  showPrivacy();
+}
+function findThreeSpades() {
+  return state.players.findIndex(p => p.hand.some(c=>c.rank==="3" && c.suit==="♠"));
+}
+function showPrivacy() {
+  document.getElementById("exchange").classList.add("hidden");
+  document.getElementById("turn").classList.add("hidden");
+  document.getElementById("privacy").classList.remove("hidden");
+  document.getElementById("privacyText").textContent = state.players[state.current].name + "'s turn";
+}
+function revealTurn() {
+  document.getElementById("privacy").classList.add("hidden");
+  document.getElementById("turn").classList.remove("hidden");
+  render();
+}
+function hideTurn(){ showPrivacy(); }
+function render() {
+  const p = state.players[state.current];
+  document.getElementById("turnTitle").textContent = p.name;
+  document.getElementById("status").textContent = "Cards left: " + state.players.map(x=>x.name+" "+x.hand.length).join(" • ");
+  document.getElementById("pile").textContent = state.pile ? ("Current pile: " + state.pile.cards.map(cardName).join(" ") + " ["+state.pile.type+"]") : "No active pile. Start with anything.";
+  const hand = document.getElementById("hand"); hand.innerHTML="";
+  p.hand.forEach((c,i)=>{
+    const d=document.createElement("div");
+    d.className="playing-card " + ((c.suit==="♥"||c.suit==="♦")?"red":"");
+    d.textContent=cardName(c);
+    d.onclick=()=>d.classList.toggle("selected");
+    d.dataset.index=i;
+    hand.appendChild(d);
+  });
+  document.getElementById("msg").textContent="";
+}
+function cardName(c){ return c.rank==="SJ"?"SJ":c.rank==="BJ"?"BJ":c.rank+c.suit; }
+function selectedIndexes() {
+  return [...document.querySelectorAll(".playing-card.selected")].map(x=>Number(x.dataset.index)).sort((a,b)=>a-b);
+}
+function playSelected() {
+  const p = state.players[state.current];
+  const idxs = selectedIndexes();
+  const cards = idxs.map(i=>p.hand[i]);
+  const combo = classify(cards);
+  if (!combo) return msg("That is not a legal play yet.");
+  if (!beats(combo, state.pile)) return msg("That does not beat the current pile.");
+  for (let i=idxs.length-1;i>=0;i--) p.hand.splice(idxs[i],1);
+  state.pile = combo; state.passes=0;
+  if (p.hand.length===0) {
+    p.finished = true;
+    state.finishOrder.push(state.current);
+    if (state.finishOrder.length === state.n-1) {
+      for (let i=0;i<state.n;i++) if (!state.finishOrder.includes(i)) state.finishOrder.push(i);
+      scoreHand();
+      return;
+    }
+  }
+  nextPlayer();
+}
+function passTurn() {
+  state.passes++;
+  if (state.passes >= activeCount()-1) { state.pile=null; state.passes=0; }
+  nextPlayer();
+}
+function nextPlayer() {
+  do { state.current = (state.current+1)%state.n; } while (state.players[state.current].finished);
+  showPrivacy();
+}
+function activeCount(){ return state.players.filter(p=>!p.finished).length; }
+function classify(cards) {
+  if (!cards.length) return null;
+  const vals = cards.map(c=>rankValue[c.rank]);
+  const same = cards.every(c=>c.rank===cards[0].rank);
+  if (cards.length===1) return {type:"single", cards, value:vals[0], length:1};
+  if (same && cards.length===2) return {type:"pair", cards, value:vals[0], length:2};
+  if (same && cards.length===3) return {type:"triple", cards, value:vals[0], length:3};
+  if (same && cards.length===4) return {type:"bomb", cards, value:vals[0], length:4};
+  const straight = straightValue(cards);
+  if (straight && cards.length>=3) return {type:"straight", cards, value:straight, length:cards.length};
+  return null;
+}
+function straightValue(cards) {
+  const rs = cards.map(c=>c.rank);
+  if (new Set(rs).size !== rs.length) return null;
+  for (let start=0; start<straightCircle.length; start++) {
+    let seq=[];
+    for (let k=0;k<cards.length;k++) seq.push(straightCircle[(start+k)%straightCircle.length]);
+    if (seq.every(r=>rs.includes(r))) return rankValue[seq[seq.length-1]];
+  }
+  return null;
+}
+function beats(play, pile) {
+  if (!pile) return true;
+  if (play.type==="bomb") {
+    if (pile.type!=="bomb") return true;
+    return play.value > pile.value;
+  }
+  if (pile.type==="bomb") return false;
+  return play.type===pile.type && play.length===pile.length && play.value > pile.value;
+}
+function sortCards(hand){ hand.sort((a,b)=>rankValue[a.rank]-rankValue[b.rank] || a.suit.localeCompare(b.suit)); }
+function sortHand(){ sortCards(state.players[state.current].hand); render(); }
+function msg(t){ document.getElementById("msg").textContent=t; }
+function scoreHand() {
+  const points = [3,2,1,0,0,0,0,0];
+  state.finishOrder.forEach((pi,place)=>state.players[pi].score += points[place]||0);
+  const winner = state.finishOrder[0], loser = state.finishOrder[state.finishOrder.length-1];
+  state.current = loser;
+  showExchange(winner, loser);
+}
+function showExchange(winner, loser) {
+  document.getElementById("privacy").classList.add("hidden");
+  document.getElementById("turn").classList.add("hidden");
+  const box=document.getElementById("exchange");
+  box.classList.remove("hidden");
+  const w=state.players[winner], l=state.players[loser];
+  const high = [...l.hand].sort((a,b)=>rankValue[b.rank]-rankValue[a.rank])[0];
+  box.innerHTML = `<div class="big">Hand over</div>
+  <p>${w.name} won. ${l.name} lost and must give highest card: <b>${high?cardName(high):"none"}</b>.</p>
+  <p class="muted">For now, do the exchange manually in real life. Digital exchange screen will be the next upgrade.</p>
+  <button onclick="newHand()">Start next hand — loser leads</button>
+  <button class="secondary" onclick="toggleScores()">View scores</button>
+  <div id="scores2">${scoreTable()}</div>`;
+}
+function scoreTable(){
+  return "<table><tr><th>Player</th><th>Score</th></tr>"+state.players.map(p=>`<tr><td>${p.name}</td><td>${p.score}</td></tr>`).join("")+"</table>";
+}
+function toggleScores(){
+  const s=document.getElementById("scores");
+  s.classList.toggle("hidden");
+  s.innerHTML=scoreTable();
+}
+</script>
+</body>
+</html>
